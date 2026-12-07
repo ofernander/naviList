@@ -8,7 +8,8 @@
  * artist MBID). Fetched on demand, once per artist per source, and cached in
  * artist_similar (a '__none__' row marks "this source has nothing"). Scores are
  * stored scaled 0–1 within each artist's list, used only for ordering — depth
- * is by rank. Never a whole-library job.
+ * is by rank. Rules fetch on demand; lib/similar_fill.js fills the whole library
+ * in the background for the genre filter (lib/cohesion.js).
  */
 
 const lastfm       = require('../providers/lastfm');
@@ -74,8 +75,10 @@ async function fetchSimilar(source, { name, mbid, apiKey }) {
 /**
  * Make sure similar artists from `source` are cached for each { artistId, name }.
  * A failed fetch is not cached, so it is retried next time.
+ * lookupMbid: false uses only the MBID already stored (the background fill ran the lookup
+ * stages once; repeating them per artist would only hit MusicBrainz again).
  */
-async function ensureSimilarArtists(db, artists, source) {
+async function ensureSimilarArtists(db, artists, source, { lookupMbid = true } = {}) {
   const apiKey    = getSettings(db).lastfm_api_key;
   const fetchedAt = Math.floor(Date.now() / 1000);
   const hasCache       = db.prepare('SELECT 1 FROM artist_similar WHERE artist_id = ? AND source = ? LIMIT 1');
@@ -106,7 +109,9 @@ async function ensureSimilarArtists(db, artists, source) {
       continue;
     }
 
-    const mbid = await resolveArtistMbid(db, artistId, name);
+    const mbid = lookupMbid
+      ? await resolveArtistMbid(db, artistId, name)
+      : db.prepare('SELECT mbid FROM artists WHERE artist_id = ?').get(artistId)?.mbid || null;
     upsertArtist.run(artistId, name, mbid || null, fetchedAt);
 
     try {

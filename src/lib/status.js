@@ -75,7 +75,14 @@ router.get('/api/counts', (req, res) => {
     total: pop.total || 0, rated: pop.rated || 0, none: pop.none || 0, pending: pop.pending || 0,
     listenbrainz: !!settings.listenbrainz_token, lastfm: !!settings.lastfm_api_key,
   };
-  res.json({ ok: true, loved, disliked, topArtists, topTracks, artistTagsLastfm, similarArtists, missingPending, missingSent, missingFound, missingIgnored, lidarrAutoAdd, lbPlaylists, lfmPlaylists, malojaHistory, popularity });
+  // Similar-artist cache (lib/similar_fill.js): library artists that have rows from either source.
+  const sim = db.prepare(`
+    SELECT COUNT(DISTINCT t.artist_id) AS total,
+           COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM artist_similar s WHERE s.artist_id = t.artist_id) THEN t.artist_id END) AS done
+    FROM tracks t WHERE t.artist_id IS NOT NULL
+  `).get();
+  const similarCoverage = { total: sim.total || 0, done: sim.done || 0 };
+  res.json({ ok: true, loved, disliked, topArtists, topTracks, artistTagsLastfm, similarArtists, missingPending, missingSent, missingFound, missingIgnored, lidarrAutoAdd, lbPlaylists, lfmPlaylists, malojaHistory, popularity, similarCoverage });
 });
 
 router.get('/api/lidarr-recent', (req, res) => {

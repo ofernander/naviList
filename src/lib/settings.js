@@ -30,7 +30,7 @@ router.post('/test-musicbrainz', async (req, res) => {
 router.get('/music-folders', async (req, res) => {
   try {
     const folders = await navidrome.getMusicFolders(db);
-    res.json({ ok: true, folders });
+    res.json({ ok: !!folders, folders: folders || [] });
   } catch (e) {
     res.json({ ok: false, error: e.message, folders: [] });
   }

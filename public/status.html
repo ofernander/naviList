@@ -52,6 +52,7 @@
             <div class="svc-job"><span class="svc-job-label">Library</span><span id="naviLibMeta">—</span></div>
             <div class="svc-job"><span class="svc-job-label">Last sync</span><span id="naviSyncMeta">—</span></div>
             <div class="svc-job"><span class="svc-job-label">Popularity</span><span id="naviPopMeta">—</span></div>
+            <div class="svc-job"><span class="svc-job-label">Similar artists</span><span id="naviSimMeta">—</span></div>
           </div>
         </div>
 
@@ -352,6 +353,10 @@
         document.getElementById('malojaTopTracksMeta').textContent  = `${countsRes.topTracks  || 0} track-period rows`;
 
         document.getElementById('naviPopMeta').textContent = formatPopularity(countsRes.popularity);
+        const sc = countsRes.similarCoverage;
+        document.getElementById('naviSimMeta').textContent = sc
+          ? `${sc.done.toLocaleString()} of ${sc.total.toLocaleString()} artists`
+          : '—';
 
         document.getElementById('lidarrPending').textContent  = countsRes.missingPending || 0;
         document.getElementById('lidarrSent').textContent     = countsRes.missingSent    || 0;

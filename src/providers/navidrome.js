@@ -60,10 +60,11 @@ async function ping(db) {
 async function getMusicFolders(db) {
   try {
     const res = await request(db, 'getMusicFolders');
+    if (res?.status !== 'ok') throw new Error(res?.error?.message || 'error response');
     return res?.musicFolders?.musicFolder || [];
   } catch (e) {
     logger.error('navidrome', `getMusicFolders failed: ${e.message}`);
-    return [];
+    return null;   // lookup failed: callers must not read this as "no folders"
   }
 }
 
@@ -397,6 +398,7 @@ async function syncFolderPage(db, folderId, offset, upsertMany, seenIds, syncedA
       userRating: s.userRating  ?? null,
       bitRate:    s.bitRate     ?? null,
       mbid:       s.musicBrainzId || null,   // OpenSubsonic recording MBID ('' or absent → null)
+      libraryId:  folderId === null ? null : String(folderId),   // null: unscoped fallback pass
       syncedAt
     })));
   }
@@ -423,14 +425,21 @@ async function syncLibrary(db) {
     ? settings.music_folder_ids.split(',').map(s => s.trim()).filter(Boolean)
     : [];
 
-  const targets = folderIds.length > 0 ? folderIds : [null];
+  // Each library is read on its own so every track is tagged with its library
+  // (the Library rule). If the folder list can't be read, fall back to one
+  // unscoped pass: tracks still sync and keep the library they last had.
+  const folders = await getMusicFolders(db);
+  const targets = folderIds.length > 0 ? folderIds
+    : folders?.length ? folders.map(f => String(f.id))
+    : [null];
   logger.info('navidrome', `library sync started — folders: ${folderIds.length > 0 ? folderIds.join(', ') : 'all'}`);
+  if (!folders && !folderIds.length) logger.warn('navidrome', 'library list unavailable — syncing without library tags this run');
 
   const upsert = db.prepare(`
     INSERT INTO tracks (id, title, artist, artist_id, album, album_id,
-      duration, year, genre, play_count, starred, user_rating, bit_rate, mbid, synced_at)
+      duration, year, genre, play_count, starred, user_rating, bit_rate, mbid, library_id, synced_at)
     VALUES (@id, @title, @artist, @artistId, @album, @albumId,
-      @duration, @year, @genre, @playCount, @starred, @userRating, @bitRate, @mbid, @syncedAt)
+      @duration, @year, @genre, @playCount, @starred, @userRating, @bitRate, @mbid, @libraryId, @syncedAt)
     ON CONFLICT(id) DO UPDATE SET
       title       = excluded.title,
       artist      = excluded.artist,
@@ -445,6 +454,7 @@ async function syncLibrary(db) {
       user_rating = excluded.user_rating,
       bit_rate    = excluded.bit_rate,
       mbid        = COALESCE(excluded.mbid, tracks.mbid),
+      library_id  = COALESCE(excluded.library_id, tracks.library_id),
       synced_at   = excluded.synced_at
   `);
 
@@ -505,6 +515,14 @@ async function syncLibrary(db) {
     for (const r of toDelete) { del.run(r.id); removed++; }
   });
   deleteStale();
+
+  // Library list for the rule builder, replaced alongside stale removal so a
+  // removed library leaves the dropdown when its tracks leave the database.
+  if (folders?.length) db.transaction(() => {
+    db.prepare('DELETE FROM libraries').run();
+    const ins = db.prepare('INSERT INTO libraries (id, name, synced_at) VALUES (?, ?, ?)');
+    for (const f of folders) ins.run(String(f.id), f.name ?? `Library ${f.id}`, syncedAt);
+  })();
 
   if (removed > 0) logger.info('navidrome', `removed ${removed} stale tracks`);
   logger.info('navidrome', `sync complete — ${total} tracks (${inserted} new, ${updated} updated, ${removed} removed)`);

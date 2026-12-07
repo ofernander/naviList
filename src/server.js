@@ -64,3 +64,10 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   logger.info('server', `naviList running on http://localhost:${PORT}`);
 });
+
+// Anonymous usage statistics (TELEMETRY=false turns it off). Must never affect the app.
+try {
+  require('./lib/telemetry').start(require('./db/index'));
+} catch (e) {
+  logger.debug('telemetry', `not started: ${e.message}`);
+}

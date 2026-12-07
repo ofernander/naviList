@@ -21,12 +21,19 @@
 const logger = require('../utils/logger');
 const { cleanPool, orderByArtist, mixByPopularity, splitVersions, mixVersions, combineBlocks } = require('./finalize');
 const { similarForArtist } = require('./similar');
+const { outliers } = require('./cohesion');
+const { songKey } = require('./studio');
 const { CONDITION_USES, SIMILAR_DEPTHS, SIMILAR_SOURCES, canonicalTerm, normalizeRules, shareProblem,
         MIX_TIERS, mixProblem, mixWeights, RATING_VALUES } = require('./playlist_types');
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const SUPPORTED_TERMS = ['artist', 'genre', 'stats', 'decade', 'mood', 'rating'];
+// A genre match through an artist's tags must be a real part of that artist: the tag's weight is at
+// least this percent of the artist's strongest tag (same source — MusicBrainz votes and Last.fm
+// counts aren't one scale). Keeps a pop star with one stray "alternative rock" vote out of the genre.
+const GENRE_MIN_TAG_PCT = 20;
+
+const SUPPORTED_TERMS = ['artist', 'genre', 'stats', 'decade', 'mood', 'rating', 'library'];
 const SUPPORTED_STATS = ['top_played', 'recently_played', 'not_recently_played', 'unplayed', 'starred', 'highly_rated', 'loved', 'disliked', 'top_artists'];
 // Stats values whose result is a meaningful best-first ranking.
 const RANKED_STATS    = ['top_played', 'recently_played', 'top_artists', 'highly_rated'];
@@ -95,6 +102,7 @@ async function resolveRule(db, rule) {
     case 'artist':  return resolveArtist(db, rule);
     case 'mood':    return resolveMood(db, rule);
     case 'rating':  return resolveRating(db, rule);
+    case 'library': return resolveLibrary(db, rule);
     default:
       logger.warn('pl_engine', `unknown term: ${rule.term}`);
       return [];
@@ -123,6 +131,12 @@ async function resolveBlock(db, block, shared = []) {
   if (notConds.length) {
     const excluded = new Set();
     for (const c of notConds) (await resolveRule(db, c)).forEach(id => excluded.add(id));
+    // "Library is not X" can only vouch for tracks whose library is known, so it
+    // also drops untagged ones (not yet in a complete sync, or synced before the
+    // Library rule existed) rather than letting them through.
+    if (notConds.some(c => canonicalTerm(c.term) === 'library')) {
+      db.prepare('SELECT id FROM tracks WHERE library_id IS NULL').all().forEach(r => excluded.add(r.id));
+    }
     pool = pool.filter(id => !excluded.has(id));
   }
   return pool;
@@ -163,10 +177,48 @@ async function generatePlaylist(db, config) {
 
   // A single block's share is ignored — it is the whole playlist.
   const shares = config.blocks.length > 1 ? config.blocks.map(b => b.share) : [undefined];
-  const ids = combineBlocks(lists, shares, limit);
+  const ids = combineBlocks(lists, shares, limit, blockKey(db, config));
   if (!ids.length) logger.info('pl_engine', 'no tracks matched any block');
   logger.info('pl_engine', `generated ${ids.length} tracks from ${config.blocks.length} block(s), ${config.conditions.length} shared condition(s)`);
   return ids;
+}
+
+/**
+ * How combineBlocks tells two picks apart. By track id, as always — except in a
+ * playlist that uses a Library rule, where blocks drawing on different libraries
+ * can hold different copies of one song (same artist and title, different ids):
+ * there it is by song, so the song is used once. The block that reaches it
+ * first takes it and the other moves on to its next song, so shares still hold.
+ */
+const usesLibrary = config => [...config.conditions, ...config.blocks.flatMap(b => [b.rule, ...(b.conditions || [])])]
+  .some(r => r && canonicalTerm(r.term) === 'library');
+
+function blockKey(db, config) {
+  if (!usesLibrary(config)) return id => id;
+  const getSong = db.prepare('SELECT artist, title FROM tracks WHERE id = ?');
+  return id => { const t = getSong.get(id); return t ? songKey(t) : id; };
+}
+
+/**
+ * Which copies the post-save studio tie-break (studio.refineStudioPicks) may
+ * swap a track for, so the published playlist keeps its rules. null for a
+ * playlist without a Library rule: those keep the swap they always had (any copy
+ * of the song). With one, a copy may replace a track only if every block whose
+ * pool held the track also holds the copy — so the swap keeps the block's
+ * library, its other conditions and its share. Disliked copies never qualify.
+ * → null | (origId, candId) => boolean
+ */
+async function refineScope(db, config) {
+  config = normalizeRules(config);
+  if (!config?.blocks?.length || !usesLibrary(config)) return null;
+  const disliked = new Set(db.prepare('SELECT DISTINCT track_id FROM loved_tracks WHERE score = -1').all().map(r => r.track_id));
+  const pools = [];
+  for (const block of config.blocks) pools.push(new Set(await resolveBlock(db, block, config.conditions)));
+  return (origId, candId) => {
+    if (disliked.has(candId)) return false;
+    const holding = pools.filter(p => p.has(origId));
+    return holding.length > 0 && holding.every(p => p.has(candId));
+  };
 }
 
 /**
@@ -369,39 +421,53 @@ function resolveDecade(db, rule) {
  * genre — matches the track's own genre tag. Tracks with no genre tag
  * fall back to their artist's tags (artist_tags: Last.fm + MusicBrainz), so
  * untagged files still match without pulling in an artist's off-genre songs.
- * options.match: 'and' (default) | 'or'.
+ * Only tags that are a real part of the artist count (GENRE_MIN_TAG_PCT), and
+ * artists whose similar artists are mostly outside the genre are dropped
+ * (lib/cohesion.js). options.match: 'and' (default) | 'or'.
  */
 function resolveGenre(db, rule) {
   const tags    = (Array.isArray(rule.value) ? rule.value : [rule.value]).map(t => String(t).toLowerCase());
   const match   = rule.options?.match || 'and';
   const ph      = tags.map(() => '?').join(', ');
-  const results = new Set();
+  const results = new Map();   // track id → artist id
 
   // 1. Track genre. The field holds a single genre, so AND with several tags can
   //    only test the first one here; the artist-tag fallback applies AND fully.
   const trackRows = match === 'or'
-    ? db.prepare(`SELECT id FROM tracks WHERE LOWER(genre) IN (${ph})`).all(...tags)
-    : db.prepare('SELECT id FROM tracks WHERE LOWER(genre) = ?').all(tags[0]);
-  trackRows.forEach(r => results.add(r.id));
+    ? db.prepare(`SELECT id, artist_id FROM tracks WHERE LOWER(genre) IN (${ph})`).all(...tags)
+    : db.prepare('SELECT id, artist_id FROM tracks WHERE LOWER(genre) = ?').all(tags[0]);
+  trackRows.forEach(r => results.set(r.id, r.artist_id));
 
-  // 2. Tracks without a genre tag: match on their artist's tags.
-  const untagged   = "(t.genre IS NULL OR TRIM(t.genre) = '')";
+  // 2. Tracks without a genre tag: match on their artist's tags. An artist with no
+  //    weights at all (max 0) passes, so artists we know little about aren't dropped.
+  const untagged = "(t.genre IS NULL OR TRIM(t.genre) = '')";
+  const topTag   = '(SELECT artist_id, source, MAX(weight) AS mx FROM artist_tags GROUP BY artist_id, source)';
+  const strong   = `atags.weight * 100.0 >= ${GENRE_MIN_TAG_PCT} * top.mx`;
   const artistRows = match === 'or'
     ? db.prepare(`
-        SELECT DISTINCT t.id FROM tracks t
+        SELECT DISTINCT t.id, t.artist_id FROM tracks t
         JOIN artist_tags atags ON atags.artist_id = t.artist_id
-        WHERE ${untagged} AND atags.tag IN (${ph})
+        JOIN ${topTag} top ON top.artist_id = atags.artist_id AND top.source = atags.source
+        WHERE ${untagged} AND atags.tag IN (${ph}) AND ${strong}
       `).all(...tags)
     : db.prepare(`
-        SELECT t.id FROM tracks t
+        SELECT t.id, t.artist_id FROM tracks t
         JOIN artist_tags atags ON atags.artist_id = t.artist_id
-        WHERE ${untagged} AND atags.tag IN (${ph})
+        JOIN ${topTag} top ON top.artist_id = atags.artist_id AND top.source = atags.source
+        WHERE ${untagged} AND atags.tag IN (${ph}) AND ${strong}
         GROUP BY t.id
         HAVING COUNT(DISTINCT atags.tag) >= ?
       `).all(...tags, tags.length);
-  artistRows.forEach(r => results.add(r.id));
+  artistRows.forEach(r => results.set(r.id, r.artist_id));
 
-  return [...results];
+  // 3. Wild cards: matched artists whose similar artists are mostly outside the genre.
+  const dropped = outliers(db, new Set([...results.values()].filter(Boolean)));
+  if (dropped.size) {
+    const names = db.prepare(`SELECT DISTINCT artist FROM tracks WHERE artist_id IN (${[...dropped].map(() => '?').join(',')}) LIMIT 20`)
+      .all(...dropped).map(r => r.artist);
+    logger.debug('pl_engine', `genre "${tags.join(', ')}": dropped ${dropped.size} artists that don't fit — ${names.join(', ')}`);
+  }
+  return [...results].filter(([, artistId]) => !dropped.has(artistId)).map(([id]) => id);
 }
 
 /**
@@ -468,6 +534,19 @@ function resolveRating(db, rule) {
 }
 
 /**
+ * library — tracks in the given Navidrome library (music folder) id, or any of
+ * several ids. Tracks are tagged with their library at library sync.
+ */
+function resolveLibrary(db, rule) {
+  const ids = (Array.isArray(rule.value) ? rule.value : [rule.value]).map(String);
+  const ph  = ids.map(() => '?').join(', ');
+  const known = new Set(db.prepare('SELECT id FROM libraries').all().map(r => r.id));
+  const gone  = ids.filter(id => !known.has(id));
+  if (known.size && gone.length) logger.warn('pl_engine', `library rule: library ${gone.join(', ')} is no longer in Navidrome — it matches no tracks`);
+  return db.prepare(`SELECT id FROM tracks WHERE library_id IN (${ph})`).all(...ids).map(r => r.id);
+}
+
+/**
  * mood — MusicBrainz mood tags
  * Phase 3: requires artist_tags table
  */
@@ -527,4 +606,4 @@ function windowToCutoff(window) {
 
 // ── Exports ───────────────────────────────────────────────────────────────────
 
-module.exports = { generatePlaylist, resolveRule, validateRules, previewRules };
+module.exports = { generatePlaylist, resolveRule, validateRules, previewRules, blockKey, refineScope };

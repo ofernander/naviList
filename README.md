@@ -23,8 +23,10 @@ Check out more details in the [wiki](https://github.com/ofernander/naviList/wiki
 
 - **naviList playlists** - In house rules-based generation using stats, tags, genres, artists, decades, etc... 
   - **Similar artists (radio)** - add an Artist rule and set its Similar option (close / medium / wide) to include similar artists from your library using Last.fm similarity data. Combine with other rules, e.g. Artist = Tool + Similar + Decade = 1990s.
+  - **Genre** - A smart genre rule matches tracks tagged with a specfic genre, in addition uses similar artist data to exclude artist that don't "fit" the choosen genre but may otherwise carry a related genre tag. 
   - **Popularity** - Tracks are rated by how popular they are within their artist, from ListenBrainz play counts (needs your ListenBrainz token) with Last.fm (needs an API key) as a fallback. A Popularity condition splits a block, or a whole playlist, into hits, album tracks and deep cuts by percentage, e.g. 90s alternative rock but only the hits. Tracks without a rating count as deep cuts.
   - **Studio / Live** - Studio recordings are preferred when your library holds more than one copy of a song. A Studio / Live condition sets how much of a block, or a whole playlist, can be live recordings. New naviList playlists start with it set to 100% studio.
+  - **Library** - with more than one Navidrome library, a Library rule limits a block (or the whole playlist) to one library. Combine with block shares to blend libraries, e.g. 60% Library = Mine with Rating at least 4 stars + 40% Library = Partner's. A song in two libraries is only used once.
   - **Editing and regenerating** - Edit rules reopens the same builder used to create the playlist, with its current rules as the starting point and a preview before you save. Regenerate rebuilds a rules playlist from its rules, so it can add new tracks and replace ones currently on it.
 - **Navidrome Smart Playlists (NSP)** - a UI wrapper for Navidrome's native `.nsp` smart playlist format.
 - **Manual playlists** - browse your library and build playlists by hand.
@@ -63,6 +65,7 @@ services:
     environment:
       - PORT=3000
       - LOG_LEVEL=info
+      # - TELEMETRY=false         # uncomment to turn off anonymous usage statistics
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
       interval: 30s
@@ -97,6 +100,7 @@ services:
 | `MUSICBRAINZ_URL` | - | Your own MusicBrainz server, e.g. `http://nulmd:5001`. Blank uses musicbrainz.org |
 | `MUSICBRAINZ_API_KEY` | - | API key for that server, if it needs one (sent as `X-API-Key`) |
 | `MUSICBRAINZ_DELAY_MS` | `0` | Milliseconds between requests to your own server. musicbrainz.org always gets one every 2 seconds |
+| `TELEMETRY` | `true` | Set to `false` to turn off anonymous usage statistics, see [Usage statistics / Telemetry](#usage-statistics--telemetry) |
 
 ### 3. Navidrome configuration
 
@@ -162,6 +166,26 @@ The [Getting Started](https://github.com/ofernander/naviList/wiki/Getting-Starte
 
 After initial setup, naviList polls Navidrome for library changes every 5 minutes and runs a full external service sync every 30 minutes automatically.
 
+## Usage statistics / Telemetry
+Out of simple curiosity this app collects and sends anonymous usage statistics which includes the following.
+
+What is sent:
+- A random ID generated on first run (not derived from your device, account or anything about you)
+- The naviList version, and whether it runs from the Docker image or from source
+- Node.js major version, operating system and CPU architecture
+- App specific settings:
+  - Which services are connected (Last.fm, ListenBrainz, Maloja, Lidarr), never their addresses, user names or keys
+  - Whether Lidarr auto-add, Deezer artist images and NSP output are on, whether a music folder filter is set, and whether MusicBrainz is the public server or your own (never its address)
+  - Library size as a range (for example 10k-50k tracks) and the number of Navidrome libraries
+  - How many playlists of each kind you have (rules, scheduled, imported, ListenBrainz and Last.fm subscriptions), as a range (for example 6-20)
+- Your IP address, stored with each ping for up to 30 days solely to detect and block abuse, then erased. It is never shown in any statistics.
+
+What is **not** sent: names, location data/position, server addresses, artist, track, album, playlist or library names, user names, passwords, API keys or tokens for Navidrome or any connected service, or ANY other personal data.
+
+Data collected is never given to a 3rd party in any form.
+
+>**To turn telemetry off: set `TELEMETRY=false` in the container's environment.**
+
 
 ## Project structure
 
@@ -183,6 +207,8 @@ src/
     studio.js              - studio vs live recording choice
     popularity.js          - per-artist track popularity ratings
     similar.js             - similar-artist lookups (ListenBrainz, Last.fm)
+    similar_fill.js        - background fill of similar-artist data for the whole library
+    cohesion.js            - drops genre outliers using similar-artist data
     artist_mbid.js         - MusicBrainz artist IDs for the library
     live_fill.js           - marks live recordings from MusicBrainz live releases
     ingestion.js           - listen history ingestion pipeline
@@ -192,6 +218,8 @@ src/
     settings.js            - settings save/load routes
     status.js              - services status route
     logs.js                - log viewing routes
+    telemetry.js           - anonymous usage statistics (see Usage statistics / Telemetry)
+    thoth-client.cjs       - telemetry sender, vendored verbatim from Thoth; do not edit
     sync/
       index.js             - sync orchestration and background job scheduling
       listenbrainz.js      - ListenBrainz sync jobs

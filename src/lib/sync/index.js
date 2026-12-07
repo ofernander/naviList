@@ -13,6 +13,7 @@ const { getSettings: readSettings } = require('../../db/settings');
 const refresh      = require('../refresh');
 const { fillArtistMbids } = require('../artist_mbid');
 const { fillPopularity }  = require('../popularity');
+const { fillSimilarArtists } = require('../similar_fill');
 const { fillLiveStatus }  = require('../live_fill');
 const logger       = require('../../utils/logger');
 
@@ -356,10 +357,13 @@ function runLibrarySync(reason) {
         runDetached('regenerate-rules-playlists', () => refresh.regenerateRulesPlaylists('missing-artists-found'));
       // Artist MBIDs for new artists (and retries), then track popularity, then live
       // status from their live releases (slowest last); single-flight, skipped while one runs.
+      // Similar artists for the genre filter are a whole-library pass on first run, so they get
+      // their own job and never hold up the fills above.
       if (result.ok) runDetached('artist-metadata-fill', async () => {
         await fillArtistMbids(db);
         await fillPopularity(db);
         await fillLiveStatus(db);
+        runDetached('similar-artists-fill', () => fillSimilarArtists(db));
       });
     })
     .catch(e => {
