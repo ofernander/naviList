@@ -65,9 +65,5 @@ app.listen(PORT, () => {
   logger.info('server', `naviList running on http://localhost:${PORT}`);
 });
 
-// Anonymous usage statistics (TELEMETRY=false turns it off). Must never affect the app.
-try {
-  require('./lib/telemetry').start(require('./db/index'));
-} catch (e) {
-  logger.debug('telemetry', `not started: ${e.message}`);
-}
+// Telemetry was removed; delete the install ID it left in the data folder. Never affects startup.
+try { require('fs').rmSync(path.join(path.resolve(process.env.DATA_DIR || '/app/data'), 'thoth-install-id'), { force: true }); } catch (e) { /* ignored */ }

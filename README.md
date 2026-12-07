@@ -65,7 +65,6 @@ services:
     environment:
       - PORT=3000
       - LOG_LEVEL=info
-      # - TELEMETRY=false         # uncomment to turn off anonymous usage statistics
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
       interval: 30s
@@ -100,7 +99,6 @@ services:
 | `MUSICBRAINZ_URL` | - | Your own MusicBrainz server, e.g. `http://nulmd:5001`. Blank uses musicbrainz.org |
 | `MUSICBRAINZ_API_KEY` | - | API key for that server, if it needs one (sent as `X-API-Key`) |
 | `MUSICBRAINZ_DELAY_MS` | `0` | Milliseconds between requests to your own server. musicbrainz.org always gets one every 2 seconds |
-| `TELEMETRY` | `true` | Set to `false` to turn off anonymous usage statistics, see [Usage statistics / Telemetry](#usage-statistics--telemetry) |
 
 ### 3. Navidrome configuration
 
@@ -166,26 +164,6 @@ The [Getting Started](https://github.com/ofernander/naviList/wiki/Getting-Starte
 
 After initial setup, naviList polls Navidrome for library changes every 5 minutes and runs a full external service sync every 30 minutes automatically.
 
-## Usage statistics / Telemetry
-Out of simple curiosity this app collects and sends anonymous usage statistics which includes the following.
-
-What is sent:
-- A random ID generated on first run (not derived from your device, account or anything about you)
-- The naviList version, and whether it runs from the Docker image or from source
-- Node.js major version, operating system and CPU architecture
-- App specific settings:
-  - Which services are connected (Last.fm, ListenBrainz, Maloja, Lidarr), never their addresses, user names or keys
-  - Whether Lidarr auto-add, Deezer artist images and NSP output are on, whether a music folder filter is set, and whether MusicBrainz is the public server or your own (never its address)
-  - Library size as a range (for example 10k-50k tracks) and the number of Navidrome libraries
-  - How many playlists of each kind you have (rules, scheduled, imported, ListenBrainz and Last.fm subscriptions), as a range (for example 6-20)
-- Your IP address, stored with each ping for up to 30 days solely to detect and block abuse, then erased. It is never shown in any statistics.
-
-What is **not** sent: names, location data/position, server addresses, artist, track, album, playlist or library names, user names, passwords, API keys or tokens for Navidrome or any connected service, or ANY other personal data.
-
-Data collected is never given to a 3rd party in any form.
-
->**To turn telemetry off: set `TELEMETRY=false` in the container's environment.**
-
 
 ## Project structure
 
@@ -218,8 +196,6 @@ src/
     settings.js            - settings save/load routes
     status.js              - services status route
     logs.js                - log viewing routes
-    telemetry.js           - anonymous usage statistics (see Usage statistics / Telemetry)
-    thoth-client.cjs       - telemetry sender, vendored verbatim from Thoth; do not edit
     sync/
       index.js             - sync orchestration and background job scheduling
       listenbrainz.js      - ListenBrainz sync jobs

@@ -27,8 +27,5 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 3000
 
-# Reported as the telemetry `runtime` field (src/lib/telemetry.js)
-ENV NAVILIST_RUNTIME=docker
-
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "src/server.js"]
